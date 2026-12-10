@@ -5,3 +5,9 @@
 .svn
 env
 migrations
+
+.venv/
+__pycache__/
+.ruff_cache/
+.env
+illiad.log

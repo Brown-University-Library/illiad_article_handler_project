@@ -1,0 +1,25 @@
+[project]
+name = "illiad-article-handler"
+version = "0.0.0"
+description = "Directs library users from OpenURL links to ILLiad article requests."
+readme = "README.md"
+requires-python = ">=3.12.16,<3.13"
+dependencies = [
+    "django~=5.2.0",
+    "python-dotenv~=1.2.0",
+    "requests~=2.34.0",
+]
+
+[dependency-groups]
+local = []
+staging = []
+prod = []
+
+[tool.uv]
+## Each minimum version fixes a vulnerability rated Critical by at least one advisory source.
+constraint-dependencies = [
+    "certifi>=2026.10.18",
+    "django>=5.2.20",
+    "sqlparse>=0.6.0",
+    "urllib3>=1.23",
+]
