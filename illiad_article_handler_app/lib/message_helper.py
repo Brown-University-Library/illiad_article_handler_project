@@ -1,17 +1,16 @@
-import logging
-
 import requests
 from django.conf import settings
 from django.core.cache import cache
 
+from illiad_article_handler_app.lib.request_logging import get_request_logger
 
-log = logging.getLogger(__name__)
 
-
-def grab_pattern_header() -> str:
-    """ Prepares html for header.
-        Called by a few helper.prepare_context() functions. """
-    # assert type( feedback_url ) == str
+def grab_pattern_header(*, request_id: str) -> str:
+    """
+    Retrieves the shared page header and logs whether it was cached.
+    Called by: views.message()
+    """
+    log = get_request_logger(__name__, request_id=request_id)
     cache_key = 'pattern_header'
     header_html = cache.get( cache_key, None )
     if header_html:
