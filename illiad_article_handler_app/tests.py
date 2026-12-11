@@ -8,20 +8,36 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache
-from django.http import HttpResponseNotFound
+from django.http import HttpResponseNotFound, HttpResponseRedirect
 from django.test import Client, SimpleTestCase, override_settings
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from illiad_article_handler_app.lib.illiad_helper import IlliadUserManager
 
 
+class ProblemRedirectTestCase(SimpleTestCase):
+    def assert_problem_redirect(self, response: object, problem: str) -> None:
+        """
+        Checks that the redirect only carries the problem and its signed request ID to the local page.
+        """
+        assert isinstance(response, HttpResponseRedirect)
+        self.assertEqual(response.status_code, 302)
+        location = urlsplit(response.headers['Location'])
+        self.assertEqual(location._replace(query='').geturl(), '/message/')
+        query = parse_qs(location.query)
+        self.assertEqual(set(query), {'problem', 'signed_request_id'})
+        self.assertEqual(query['problem'], [problem])
+        self.assertEqual(len(query['signed_request_id']), 1)
+
+
 @override_settings(
     DEV_SHIB_DCT={'Shibboleth-eppn': 'reader@example.invalid', 'Shibboleth-mail': 'reader@example.invalid'},
     ILLIAD_PUBLIC_URL_ROOT='https://illiad.example.invalid/',
 )
-class ArticleRequestTests(SimpleTestCase):
+class ArticleRequestTests(ProblemRedirectTestCase):
     def test_registered_reader(self) -> None:
         """
         Checks that the redirect preserves repeated fields and encodes punctuation.
@@ -66,9 +82,7 @@ class ArticleRequestTests(SimpleTestCase):
         with patch('illiad_article_handler_app.lib.illiad_helper.requests.get') as lookup:
             response = self.client.get('/openurl/')
         lookup.assert_not_called()
-        self.assertRedirects(
-            response, '/message/?problem=missing+%60eppn%60+%28%60authID%60%29', fetch_redirect_response=False
-        )
+        self.assert_problem_redirect(response, 'missing `eppn` (`authID`)')
 
     def test_blocked_reader(self) -> None:
         """
@@ -78,7 +92,7 @@ class ArticleRequestTests(SimpleTestCase):
         with patch('illiad_article_handler_app.lib.illiad_helper.requests.get') as lookup:
             lookup.return_value.content = json.dumps({'response': {'status_data': status}}).encode()
             response = self.client.get('/openurl/')
-        self.assertRedirects(response, '/message/?problem=problem+with+ILLiad+status', fetch_redirect_response=False)
+        self.assert_problem_redirect(response, 'problem with ILLiad status')
 
     def test_message_header(self) -> None:
         """
@@ -91,17 +105,18 @@ class ArticleRequestTests(SimpleTestCase):
                 'illiad_article_handler_app.lib.message_helper.requests.get',
                 return_value=Mock(content=b'<header>Test</header>'),
             ) as fetch,
+            patch('illiad_article_handler_app.lib.request_logging.secrets.token_hex', side_effect=['12345678', '76543210']),
             self.assertLogs('illiad_article_handler_app.lib.message_helper', level='DEBUG') as captured,
         ):
-            for _ in range(2):
-                response = self.client.get('/message/', {'problem': 'Unavailable'})
+            for query in ({'problem': 'Unavailable'}, {'problem': 'Unavailable', 'signed_request_id': 'abcdef0:invalid'}):
+                response = self.client.get('/message/', query)
                 self.assertContains(response, '<header>Test</header>')
                 self.assertContains(response, 'unavailable')
         fetch.assert_called_once()
         logfile = logging.getHandlerByName('logfile')
         assert logfile is not None
-        for record in captured.records:
-            self.assertIn(' (request_id=-) ', logfile.format(record))
+        for record, expected_id in zip(captured.records, ('1234567', '7654321'), strict=True):
+            self.assertIn(f' (request_id={expected_id}) ', logfile.format(record))
 
     @override_settings(DEBUG=False)
     def test_error_check_with_debug_off(self) -> None:
@@ -112,7 +127,7 @@ class ArticleRequestTests(SimpleTestCase):
 
 
 @override_settings(ALLOWED_HOSTS=['catalog.example.invalid'], ILLIAD_PUBLIC_URL_ROOT='https://illiad.example.invalid/')
-class RequestLoggingTests(SimpleTestCase):
+class RequestLoggingTests(ProblemRedirectTestCase):
     def assert_request_id_logged(self, records: list[logging.LogRecord]) -> str:
         """
         Checks that every entry has one shared request ID and the application log prints it.
@@ -140,7 +155,7 @@ class RequestLoggingTests(SimpleTestCase):
                     'Shibboleth-mail': 'private-test-email',
                 },
             ),
-            patch('illiad_article_handler_app.views.secrets.token_hex', side_effect=['01234567', '89abcdef']),
+            patch('illiad_article_handler_app.lib.request_logging.secrets.token_hex', side_effect=['01234567', '89abcdef']),
             patch('illiad_article_handler_app.lib.illiad_helper.requests.get', side_effect=self.lookup_with_second_request),
             self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
         ):
@@ -155,6 +170,36 @@ class RequestLoggingTests(SimpleTestCase):
         self.assertNotEqual(first_id, second_id)
         self.assertIn('Redirecting to the problem page', runs[1][-1].getMessage())
         self.assertIn('Redirecting to the ILLiad article form', runs[2][-1].getMessage())
+
+    def test_problem_page_keeps_the_handler_id_on_cache_miss_and_hit(self) -> None:
+        """
+        Checks the full blocked-reader flow twice, including the cache miss and subsequent hit on the problem page.
+        """
+        cache.clear()
+        self.addCleanup(cache.clear)
+        status = {'blocked': True, 'disavowed': False, 'interpreted_new_user': False}
+        lookup = Mock(status_code=200, content=json.dumps({'response': {'status_data': status}}).encode())
+        with (
+            patch.dict(
+                self.client.defaults,
+                {
+                    'HTTP_HOST': 'catalog.example.invalid',
+                    'Shibboleth-eppn': 'private-test-account',
+                    'Shibboleth-mail': 'private-test-email',
+                },
+            ),
+            patch('requests.get', side_effect=[lookup, Mock(content=b'<header>Test</header>'), lookup]),
+        ):
+            for expected in ('pattern-header not in cache', 'pattern-header in cache'):
+                with (
+                    self.subTest(expected=expected),
+                    self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
+                ):
+                    response = self.client.get('/openurl/', follow=True)
+                    self.assertContains(response, '<header>Test</header>')
+                    self.assert_request_id_logged(captured.records)
+                    self.assertIn('blocked or disavowed', '\n'.join(captured.output))
+                    self.assertEqual(captured.records[-1].getMessage(), expected)
 
     def lookup_with_second_request(self, *_args: object, **_kwargs: object) -> Mock:
         """
@@ -197,12 +242,12 @@ class RequestLoggingTests(SimpleTestCase):
                 self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
             ):
                 response = self.client.get('/openurl/', {'title': 'private-test-article'})
-                destination = (
-                    '/message/?problem=problem+with+ILLiad+status'
-                    if blocked
-                    else 'https://illiad.example.invalid/?title=private-test-article'
-                )
-                self.assertRedirects(response, destination, fetch_redirect_response=False)
+                if blocked:
+                    self.assert_problem_redirect(response, 'problem with ILLiad status')
+                else:
+                    self.assertRedirects(
+                        response, 'https://illiad.example.invalid/?title=private-test-article', fetch_redirect_response=False
+                    )
                 logs = '\n'.join(captured.output)
                 self.assert_request_id_logged(captured.records)
                 self.assertNotIn('private-test-', logs)
@@ -259,7 +304,7 @@ class RequestLoggingTests(SimpleTestCase):
             self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
         ):
             response = self.client.get('/openurl/')
-        self.assertRedirects(response, '/message/?problem=problem+preparing+ILLiad+redirect', fetch_redirect_response=False)
+        self.assert_problem_redirect(response, 'problem preparing ILLiad redirect')
         self.assert_request_id_logged(captured.records)
         self.assertIn('Could not prepare the article redirect', '\n'.join(captured.output))
         self.assertNotIn('private-test-', '\n'.join(captured.output))

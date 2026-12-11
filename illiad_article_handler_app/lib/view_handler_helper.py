@@ -1,10 +1,9 @@
-from urllib.parse import quote_plus
-
 from django.conf import settings
+from django.core.signing import Signer
 from django.http import HttpResponseRedirect, QueryDict
 from django.urls import reverse
 
-from illiad_article_handler_app.lib.request_logging import get_request_logger
+from illiad_article_handler_app.lib.request_logging import PROBLEM_PAGE_SALT, get_request_logger
 
 
 class HandlerHelper:
@@ -12,13 +11,13 @@ class HandlerHelper:
     def __init__( self ):
         pass
 
-    def create_problem_response( self, err ):
-        """ Stores error-message to session, and returns redirect response.
-            Called by views.handler() """
-        assert type(err) == str
-        redirect_url = f'{reverse("message_url")}?problem={quote_plus(err)}'
-        rsp = HttpResponseRedirect( redirect_url )
-        return rsp
+    def create_problem_response(self, err: str, *, request_id: str) -> HttpResponseRedirect:
+        """
+        Redirects to the local problem page with the error message and a signed copy of the log ID.
+        Called by: views.handler()
+        """
+        signed_id = Signer(salt=PROBLEM_PAGE_SALT).sign(request_id)
+        return HttpResponseRedirect(reverse('message_url', query={'problem': err, 'signed_request_id': signed_id}))
 
     def create_illiad_redirect_url(self, params_query_dict_copy: QueryDict, *, request_id: str) -> tuple[str, str]:
         """ Creates redirect url to ILLiad.
