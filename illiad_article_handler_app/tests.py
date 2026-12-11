@@ -101,7 +101,7 @@ class ArticleRequestTests(SimpleTestCase):
         logfile = logging.getHandlerByName('logfile')
         assert logfile is not None
         for record in captured.records:
-            self.assertIn(' request_id=- ', logfile.format(record))
+            self.assertIn(' (request_id=-) ', logfile.format(record))
 
     @override_settings(DEBUG=False)
     def test_error_check_with_debug_off(self) -> None:
@@ -124,7 +124,7 @@ class RequestLoggingTests(SimpleTestCase):
         self.assertRegex(request_id, r'^[0-9a-f]{7}$')
         for record in records:
             self.assertEqual(getattr(record, 'request_id', None), request_id)
-            self.assertIn(f' request_id={request_id} ', logfile.format(record))
+            self.assertIn(f' (request_id={request_id}) ', logfile.format(record))
         return request_id
 
     def test_interleaved_requests_keep_separate_ids(self) -> None:
