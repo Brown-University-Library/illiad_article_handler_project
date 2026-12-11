@@ -10,6 +10,9 @@ from unittest.mock import Mock, patch
 from django.core.cache import cache
 from django.http import HttpResponseNotFound
 from django.test import SimpleTestCase, override_settings
+from requests.exceptions import ConnectionError as RequestsConnectionError
+
+from illiad_article_handler_app.lib.illiad_helper import IlliadUserManager
 
 
 @override_settings(
@@ -96,6 +99,136 @@ class ArticleRequestTests(SimpleTestCase):
         Checks that the debug-only view returns a 404 when debugging is disabled.
         """
         self.assertIsInstance(self.client.get('/error_check/'), HttpResponseNotFound)
+
+
+@override_settings(ALLOWED_HOSTS=['catalog.example.invalid'], ILLIAD_PUBLIC_URL_ROOT='https://illiad.example.invalid/')
+class RequestLoggingTests(SimpleTestCase):
+    def test_reader_and_article_details_stay_out_of_logs(self) -> None:
+        """
+        Checks application logs for both redirects using simulated sign-in headers and an ILLiad response.
+        """
+        headers = {
+            'HTTP_HOST': 'catalog.example.invalid',
+            'HTTP_COOKIE': 'session=private-test-cookie',
+            'HTTP_AUTHORIZATION': 'Bearer private-test-token',
+            'REMOTE_ADDR': '192.0.2.45',
+            'Shib-Session-ID': 'private-test-session',
+            'Shibboleth-eppn': 'private-test-account@example.invalid',
+            'Shibboleth-mail': 'private-test-contact@example.invalid',
+            'Shibboleth-givenName': 'private-test-name',
+            'Shibboleth-phone': 'private-test-phone',
+            'Shibboleth-department': 'private-test-department',
+        }
+        for blocked in (False, True):
+            status = {'blocked': blocked, 'disavowed': False, 'interpreted_new_user': False}
+            body = {'response': {'status_data': status, 'note': 'private-test-response'}}
+            with (
+                self.subTest(blocked=blocked),
+                patch.dict(self.client.defaults, headers),
+                patch(
+                    'illiad_article_handler_app.lib.illiad_helper.requests.get',
+                    return_value=Mock(
+                        status_code=200,
+                        content=json.dumps(body).encode(),
+                    ),
+                ),
+                self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
+            ):
+                response = self.client.get('/openurl/', {'title': 'private-test-article'})
+                destination = (
+                    '/message/?problem=problem+with+ILLiad+status'
+                    if blocked
+                    else 'https://illiad.example.invalid/?title=private-test-article'
+                )
+                self.assertRedirects(response, destination, fetch_redirect_response=False)
+                logs = '\n'.join(captured.output)
+                self.assertNotIn('private-test-', logs)
+                self.assertNotIn(headers['REMOTE_ADDR'], logs)
+                self.assertIn('200', logs)
+                self.assertIn(
+                    'Redirecting to the problem page' if blocked else 'Redirecting to the ILLiad article form', logs
+                )
+
+    def test_lookup_error_logs_only_the_exception_type(self) -> None:
+        """
+        Checks that a failed lookup logs the exception type and preserves the fallback redirect.
+        """
+        with (
+            patch.dict(
+                self.client.defaults,
+                {
+                    'HTTP_HOST': 'catalog.example.invalid',
+                    'Shibboleth-eppn': 'private-test-account',
+                    'Shibboleth-mail': 'private-test-email',
+                },
+            ),
+            patch(
+                'illiad_article_handler_app.lib.illiad_helper.requests.get',
+                side_effect=RequestsConnectionError('private-test-url?user=private-test-account'),
+            ),
+            self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
+        ):
+            response = self.client.get('/openurl/', {'title': 'private-test-article'})
+        self.assertRedirects(
+            response, 'https://illiad.example.invalid/?title=private-test-article', fetch_redirect_response=False
+        )
+        logs = '\n'.join(captured.output)
+        self.assertIn('ConnectionError', logs)
+        self.assertIn('Continuing to the article form', logs)
+        self.assertNotIn('private-test-', logs)
+
+    @override_settings(ILLIAD_API_KEY='private-test-key')
+    def test_registration_and_account_update_logs(self) -> None:
+        """
+        Checks that account changes log HTTP status without recording credentials, reader fields or response bodies.
+        """
+        reader = {
+            key: f'private-test-{key}'
+            for key in ('eppn', 'name_first', 'name_last', 'email', 'brown_type', 'phone', 'department')
+        }
+        body = b'{"response":{"status_data":{"status":"registered"},"note":"private-test-response"}}'
+        manager = IlliadUserManager()
+        with (
+            patch(
+                'illiad_article_handler_app.lib.illiad_helper.requests.post',
+                return_value=Mock(status_code=201, content=body),
+            ),
+            self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
+        ):
+            self.assertTrue(manager.create_new_user(reader))
+            manager.check_illiad_type(reader)
+        logs = '\n'.join(captured.output)
+        self.assertIn('201', logs)
+        self.assertNotIn('private-test-', logs)
+
+    def test_unsuccessful_registration_still_opens_the_article_form(self) -> None:
+        """
+        Checks that a registration failure is visible in the log and the reader can continue.
+        """
+        status = {'blocked': False, 'disavowed': False, 'interpreted_new_user': True}
+        body = json.dumps({'response': {'status_data': status}}).encode()
+        with (
+            patch(
+                'illiad_article_handler_app.lib.illiad_helper.requests.get', return_value=Mock(status_code=200, content=body)
+            ),
+            patch.object(IlliadUserManager, 'create_new_user', return_value=False),
+            override_settings(
+                ALLOWED_HOSTS=['testserver'],
+                DEV_SHIB_DCT={
+                    'Shibboleth-eppn': 'private-test-account',
+                    'Shibboleth-mail': 'private-test-email',
+                },
+            ),
+            self.assertLogs('illiad_article_handler_app', level='DEBUG') as captured,
+        ):
+            response = self.client.get('/openurl/', {'title': 'private-test-article'})
+        self.assertRedirects(
+            response, 'https://illiad.example.invalid/?title=private-test-article', fetch_redirect_response=False
+        )
+        logs = '\n'.join(captured.output)
+        self.assertIn('ILLiad registration did not complete', logs)
+        self.assertIn('Continuing to the article form', logs)
+        self.assertNotIn('private-test-', logs)
 
 
 class SettingsFileTests(SimpleTestCase):

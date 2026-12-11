@@ -80,6 +80,7 @@ If other instruction files exist (Copilot, IDE rules, contributor docs) and conf
 
 ### Logging
 
+- Log the step, HTTP status, redirect decision or exception type. Omit reader details, sign-in headers, article citations, request URLs, credentials and API response bodies. Exception messages and tracebacks can contain the same data.
 - When adding a log statement, when possible, format variable values as a label, followed by a comma and a space, with the value enclosed in double backticks.
 - Prefer a label that matches the variable name. For example: ```log.debug(f'branch_and_commit, ``{branch_and_commit}``')```
 
@@ -245,7 +246,7 @@ When implementing a change (especially from an issue/task):
 - `/openurl/` reads identity information through `lib/shib_handler.py` inside the app. `lib/illiad_helper.py` checks the account and handles new users through the ILLiad API. `lib/view_handler_helper.py` builds the redirect and encodes the original query parameters.
 - The problem view renders `templates/message.html`. `lib/message_helper.py` fetches the shared page header and uses Django's cache.
 - `config/settings.py` controls Django and the integrations. `config/wsgi.py` starts the web application. Both management commands and WSGI load `../.env` through the shared settings. The app defines no models and uses no database or Django sessions.
-- `example.env` contains local examples. `manage.py test` and `run_tests.py` use those settings and skip the private file. Tests in `illiad_article_handler_app/tests.py` exercise redirects and message rendering with simulated HTTP responses.
+- `example.env` contains local examples. `manage.py test` and `run_tests.py` use those settings and skip the private file. Tests in `illiad_article_handler_app/tests.py` check redirects, message rendering and which details appear in application logs, using simulated HTTP responses.
 - `pyproject.toml` declares the direct dependencies and `uv.lock` records exact versions. `config/requirements.pip` is kept for historical reference. The repository has no CI workflow.
 
 ---
