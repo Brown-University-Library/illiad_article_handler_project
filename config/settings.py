@@ -86,8 +86,9 @@ LOGGING = {
     'disable_existing_loggers': True,
     'formatters': {
         'standard': {
-            'format': '[%(asctime)s] %(levelname)s [%(module)s-%(funcName)s()::%(lineno)d] %(message)s',
+            'format': '[%(asctime)s] %(levelname)s [%(module)s-%(funcName)s()::%(lineno)d] request_id=%(request_id)s %(message)s',
             'datefmt': '%d/%b/%Y %H:%M:%S',
+            'defaults': {'request_id': '-'},
         },
     },
     'handlers': {

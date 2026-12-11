@@ -1,11 +1,10 @@
 
 import json
-import logging
 
 import requests
 from django.conf import settings
 
-log = logging.getLogger(__name__)
+from illiad_article_handler_app.lib.request_logging import get_request_logger
 
 
 class IlliadUserManager:
@@ -15,22 +14,23 @@ class IlliadUserManager:
     def __init__(self):
         pass
 
-    def manage_illiad_user_check(self, usr_dct: dict[str, str]) -> str:
+    def manage_illiad_user_check(self, usr_dct: dict[str, str], *, request_id: str) -> str:
         """ Manager for illiad handling.
             - hits the new illiad-api for the status (`blocked`, `registered`, etc)
                 - if new-user, runs manage_new_user() and creates proper success or failure return-dct
             Called by views.handler()...
             TODO: refactor to more modern ( value, err ) pattern.
             """
+        log = get_request_logger(__name__, request_id=request_id)
         err = ''
         try:
-            illiad_status_dct = self.check_illiad_status(usr_dct['eppn'].split('@')[0])
+            illiad_status_dct = self.check_illiad_status(usr_dct['eppn'].split('@')[0], request_id=request_id)
             if illiad_status_dct['response']['status_data']['blocked'] is True or illiad_status_dct['response']['status_data']['disavowed'] is True:
                 err = 'problem with ILLiad status'
                 return err
             elif illiad_status_dct['response']['status_data']['interpreted_new_user'] is True:
                 log.debug('ILLiad reports a new account. Starting registration.')
-                if not self.manage_new_user(usr_dct)['success']:
+                if not self.manage_new_user(usr_dct, request_id=request_id)['success']:
                     err = 'problem with ILLiad new-user check'
             else:
                 log.debug('ILLiad account check completed. Registration is unnecessary.')
@@ -39,9 +39,10 @@ class IlliadUserManager:
             log.exception('Could not complete the ILLiad account check. Exception type, ``%s``.', type(exc).__name__, exc_info=False)
         return err
 
-    def check_illiad_status(self, auth_id: str) -> dict:
+    def check_illiad_status(self, auth_id: str, *, request_id: str) -> dict:
         """ Hits our internal illiad-api for user's status (`blocked`, `registered`, etc).
             Called by manage_illiad_user_check() """
+        log = get_request_logger(__name__, request_id=request_id)
         rspns_dct = { 'response':
             {'status_data': {'blocked': None, 'disavowed': None}} }
         url = f'{settings.ILLIAD_API_URL_ROOT}check_user/'
@@ -55,17 +56,19 @@ class IlliadUserManager:
             log.exception('ILLiad account lookup failed. Exception type, ``%s``.', type(exc).__name__, exc_info=False)
         return rspns_dct
 
-    def manage_new_user(self, usr_dct: dict[str, str]) -> dict[str, bool]:
+    def manage_new_user(self, usr_dct: dict[str, str], *, request_id: str) -> dict[str, bool]:
         """ Manages new-user creation and response-assessment.
             Called by manage_illiad_user_check() """
-        success_check = self.create_new_user(usr_dct)
+        log = get_request_logger(__name__, request_id=request_id)
+        success_check = self.create_new_user(usr_dct, request_id=request_id)
         if not success_check:
             log.warning('ILLiad registration did not complete.')
         return {'success': success_check}
 
-    def create_new_user(self, usr_dct: dict[str, str]) -> bool:
+    def create_new_user(self, usr_dct: dict[str, str], *, request_id: str) -> bool:
         """ Hits internal api to create new user.
             Called by manage_new_user() """
+        log = get_request_logger(__name__, request_id=request_id)
         ( params, success_check, url ) = self.setup_create_user( usr_dct )
         try:
             r = requests.post( url, data=params, verify=True, timeout=10 )
@@ -95,9 +98,10 @@ class IlliadUserManager:
         url = f'{settings.ILLIAD_API_URL_ROOT}create_user/'
         return ( params, success_check, url )
 
-    def check_illiad_type(self, usr_dct: dict[str, str]) -> None:
+    def check_illiad_type(self, usr_dct: dict[str, str], *, request_id: str) -> None:
         """ Hits api to update patron-type if needed ('Undergrad', 'Staff', etc).
             Called by delivery.views.process_request() """
+        log = get_request_logger(__name__, request_id=request_id)
         username = usr_dct['eppn'].split('@')[0]
         brown_type = usr_dct['brown_type']
         url = f'{settings.ILLIAD_API_URL_ROOT}update_status/'

@@ -1,8 +1,6 @@
-import logging
-
 from django.conf import settings
 
-log = logging.getLogger(__name__)
+from illiad_article_handler_app.lib.request_logging import get_request_logger
 
 
 class Shibber:
@@ -10,23 +8,25 @@ class Shibber:
     def __init__( self ):
         pass
 
-    def prep_shib_dct(self, request_meta_dct: dict, host: str) -> tuple[dict[str, str], str]:
+    def prep_shib_dct(self, request_meta_dct: dict, host: str, *, request_id: str) -> tuple[dict[str, str], str]:
         """ Returns dct from shib-info.
             Called by views.handler() """
+        log = get_request_logger(__name__, request_id=request_id)
         ( user_dct, err ) = ( {}, '' )
-        cleaned_meta_dct, err = self.clean_meta_dct(request_meta_dct, host)
+        cleaned_meta_dct, err = self.clean_meta_dct(request_meta_dct, host, request_id=request_id)
         if err:
             return ( user_dct, err )
-        shib_dct, err = self.validate_shib_dct(cleaned_meta_dct)
+        shib_dct, err = self.validate_shib_dct(cleaned_meta_dct, request_id=request_id)
         if err:
             return ( user_dct, err )
         user_dct = self.make_user_dct( shib_dct )
         log.debug('Required identity fields are present.')
         return ( user_dct, err )
 
-    def clean_meta_dct(self, request_meta_dct: dict, host: str) -> tuple[dict, str]:
+    def clean_meta_dct(self, request_meta_dct: dict, host: str, *, request_id: str) -> tuple[dict, str]:
         """ Returns dct from shib-info.
             Called by prep_shib_dct() """
+        log = get_request_logger(__name__, request_id=request_id)
         ( cleaned_meta_dct, err ) = ( {}, '' )
         try:
             assert type(request_meta_dct) == dict
@@ -44,9 +44,10 @@ class Shibber:
             log.exception('Could not read sign-in headers. Exception type, ``%s``.', type(exc).__name__, exc_info=False)
         return ( cleaned_meta_dct, err )
 
-    def validate_shib_dct(self, shib_dct: dict) -> tuple[dict, str]:
+    def validate_shib_dct(self, shib_dct: dict, *, request_id: str) -> tuple[dict, str]:
         """ Checks that minimal info for ILLiad is present.
             Called by prep_shib_dct() """
+        log = get_request_logger(__name__, request_id=request_id)
         err = ''
         try:
             assert type(shib_dct) == dict

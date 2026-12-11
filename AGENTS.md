@@ -80,6 +80,7 @@ If other instruction files exist (Copilot, IDE rules, contributor docs) and conf
 
 ### Logging
 
+- `views.handler()` generates a random seven-character hexadecimal ID for each article request. Pass it explicitly as `request_id=request_id` to helpers that log or call other logging helpers. Use `get_request_logger(__name__, request_id=request_id)` to include the ID at every log level.
 - Log the step, HTTP status, redirect decision or exception type. Omit reader details, sign-in headers, article citations, request URLs, credentials and API response bodies. Exception messages and tracebacks can contain the same data.
 - When adding a log statement, when possible, format variable values as a label, followed by a comma and a space, with the value enclosed in double backticks.
 - Prefer a label that matches the variable name. For example: ```log.debug(f'branch_and_commit, ``{branch_and_commit}``')```
@@ -243,7 +244,7 @@ When implementing a change (especially from an issue/task):
 ## Agent project index
 
 - `config/urls.py` maps the public routes to functions in `illiad_article_handler_app/views.py`. The information and version views return short placeholder responses.
-- `/openurl/` reads identity information through `lib/shib_handler.py` inside the app. `lib/illiad_helper.py` checks the account and handles new users through the ILLiad API. `lib/view_handler_helper.py` builds the redirect and encodes the original query parameters.
+- `/openurl/` reads identity information through `lib/shib_handler.py` inside the app. `lib/illiad_helper.py` checks the account and handles new users through the ILLiad API. `lib/view_handler_helper.py` builds the redirect and encodes the original query parameters. `lib/request_logging.py` attaches the handler's request ID to log entries.
 - The problem view renders `templates/message.html`. `lib/message_helper.py` fetches the shared page header and uses Django's cache.
 - `config/settings.py` controls Django and the integrations. `config/wsgi.py` starts the web application. Both management commands and WSGI load `../.env` through the shared settings. The app defines no models and uses no database or Django sessions.
 - `example.env` contains local examples. `manage.py test` and `run_tests.py` use those settings and skip the private file. Tests in `illiad_article_handler_app/tests.py` check redirects, message rendering and which details appear in application logs, using simulated HTTP responses.
